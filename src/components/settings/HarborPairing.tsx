@@ -1,11 +1,11 @@
 import React, { useCallback, useEffect, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { invoke } from "@tauri-apps/api/core";
-import { toast } from "sonner";
 
 import { Button } from "../ui/Button";
 import { Input } from "../ui/Input";
 import { SettingContainer } from "../ui/SettingContainer";
+import { notify } from "@/stores/noticeStore";
 
 type HarborPairStatus = {
   paired: boolean;
@@ -55,14 +55,11 @@ export const HarborPairing: React.FC<{
         "ensure_terminal_harbor_local_pairing",
       );
       setStatus(next);
-      toast.success(t("settings.general.harbor.pairedToast"));
     } catch (error) {
       console.error(error);
-      toast.error(
-        t("settings.general.harbor.errors.pairFailed", {
+      notify({ title: t("settings.general.harbor.errors.pairFailed", {
           error: String(error),
-        }),
-      );
+        }) });
     } finally {
       setBusy(false);
       void refresh();
@@ -72,7 +69,7 @@ export const HarborPairing: React.FC<{
   const onPair = async () => {
     const uri = pairUri.trim();
     if (!uri) {
-      toast.error(t("settings.general.harbor.errors.emptyUri"));
+      notify({ title: t("settings.general.harbor.errors.emptyUri") });
       return;
     }
     setBusy(true);
@@ -82,14 +79,11 @@ export const HarborPairing: React.FC<{
       });
       setStatus(next);
       setPairUri("");
-      toast.success(t("settings.general.harbor.pairedToast"));
     } catch (error) {
       console.error(error);
-      toast.error(
-        t("settings.general.harbor.errors.pairFailed", {
+      notify({ title: t("settings.general.harbor.errors.pairFailed", {
           error: String(error),
-        }),
-      );
+        }) });
     } finally {
       setBusy(false);
       void refresh();
