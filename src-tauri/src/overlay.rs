@@ -542,19 +542,28 @@ fn show_overlay_state(app_handle: &AppHandle, state: &str) {
     // geometry path uniform (a no-op cost on Windows, and it also keeps macOS's
     // NSScreen access main-thread-correct). run_on_main_thread runs the closure
     // inline when already on the main thread, so this never deadlocks.
+    //
+    // Take the show's generation here, on the caller's thread, so a hide
+    // issued right after (e.g. an empty recording finishing before the main
+    // thread runs this show) supersedes it instead of being skipped as stale.
+    let generation = OVERLAY_SHOW_GENERATION.fetch_add(1, Ordering::SeqCst) + 1;
     let handle = app_handle.clone();
     let state = state.to_string();
-    let _ = app_handle.run_on_main_thread(move || show_overlay_state_on_main(&handle, &state));
+    let _ = app_handle.run_on_main_thread(move || {
+        if OVERLAY_SHOW_GENERATION.load(Ordering::SeqCst) != generation {
+            log::debug!("Skipping stale overlay show '{state}': superseded before it ran");
+            return;
+        }
+        show_overlay_state_on_main(&handle, &state);
+    });
 }
 
 fn show_overlay_state_on_main(app_handle: &AppHandle, state: &str) {
     // Size the overlay for this state (compact vs. streaming), then position it.
     let (width, height) = overlay_dimensions(state);
+    // Callers bump `OVERLAY_SHOW_GENERATION` first, which invalidates any
+    // delayed hide still in flight from a previous session.
     if let Some(overlay_window) = app_handle.get_webview_window("recording_overlay") {
-        // Invalidate any delayed hide still in flight from a previous session
-        // (see `hide_recording_overlay`).
-        OVERLAY_SHOW_GENERATION.fetch_add(1, Ordering::SeqCst);
-
         #[cfg(target_os = "linux")]
         let shown_with_layer_shell = if LAYER_SHELL_ACTIVE.load(Ordering::SeqCst) {
             let position = settings::get_settings(app_handle).overlay_position;
@@ -696,10 +705,10 @@ pub fn show_overlay_notice(app_handle: &AppHandle, notice: &Notice) {
     let notice = notice.clone();
     // On the main thread for the same reason as show_overlay_state.
     let _ = app_handle.run_on_main_thread(move || {
+        let generation = OVERLAY_SHOW_GENERATION.fetch_add(1, Ordering::SeqCst) + 1;
         let _ = handle.emit_to("recording_overlay", "overlay-notice", notice);
         show_overlay_state_on_main(&handle, state);
 
-        let generation = OVERLAY_SHOW_GENERATION.load(Ordering::SeqCst);
         OVERLAY_NOTICE_GENERATION.store(generation, Ordering::SeqCst);
         std::thread::spawn(move || {
             std::thread::sleep(NOTICE_HOLD);
@@ -769,7 +778,9 @@ fn update_overlay_position_on_main(app_handle: &AppHandle) {
     }
 }
 
-/// Generation counter bumped every time the overlay is shown. The delayed
+/// Generation counter bumped by every show and every hide, on the caller's
+/// thread. A show queued to the main thread only runs if nothing newer came
+/// after it, so a hide always wins over a show it followed. The delayed
 /// `hide()` below only unmaps the window if no show happened after it was
 /// scheduled, so a hide left over from a finished transcription can never
 /// take down the overlay of a session that started in the meantime — e.g. a
@@ -792,12 +803,12 @@ static OVERLAY_SESSION_LIVE: AtomicBool = AtomicBool::new(false);
 pub fn hide_recording_overlay(app_handle: &AppHandle) {
     OVERLAY_SESSION_SHOWING.store(false, Ordering::SeqCst);
     OVERLAY_SESSION_LIVE.store(false, Ordering::SeqCst);
+    // Bump before anything observable: cancels shows still queued for the
+    // main thread, and any show after this point invalidates the delayed hide.
+    let scheduled_at = OVERLAY_SHOW_GENERATION.fetch_add(1, Ordering::SeqCst) + 1;
     // Always hide the overlay regardless of settings - if setting was changed while recording,
     // we still want to hide it properly
     if let Some(overlay_window) = app_handle.get_webview_window("recording_overlay") {
-        // Snapshot before doing anything observable, so any show that lands
-        // after this point invalidates the delayed hide below.
-        let scheduled_at = OVERLAY_SHOW_GENERATION.load(Ordering::SeqCst);
         // Emit event to trigger fade-out animation
         let _ = overlay_window.emit("hide-overlay", ());
         // Hide the window after a short delay to allow animation to complete,
