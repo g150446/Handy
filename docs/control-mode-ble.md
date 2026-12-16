@@ -1,7 +1,9 @@
 # Control Mode BLE修正メモとUSBシリアルテスト手順
 
-> **現行仕様:** BLE double-tap（`0x12` / legacy `0x03`）は設定の **優先コントロールモード**
-> （Harbor または Desktop）をトグルする。実装は `preferred_control::toggle_preferred`。
+> **現行仕様:** BLE double-tap（`0x12` / legacy `0x03`）は **録音の開始 / 停止（文字起こし）** を
+> トグルする（Handy が RX `0x01` / `0x00` を送る）。single-tap（`0x14`）は無視。
+> コントロールモードへは音声（「コントロールモードに切り替え」など）で入る。
+> 実装は `ble::BleManager::toggle_recording_from_tap` と `preferred_control::match_mode_switch_command`。
 >
 > 全体: [`preferred-control-mode.md`](./preferred-control-mode.md)  
 > Harbor: [`harbor-control-architecture.md`](./harbor-control-architecture.md)  

@@ -329,13 +329,15 @@ pub async fn submit_transcript(app: &AppHandle, text: String) -> Result<(), Stri
 
     // Local Handy mode switches (Desktop / normal) before Harbor HTTP intent.
     if let Some(intent) = crate::preferred_control::match_mode_switch_intent(&text) {
+        let intent = crate::preferred_control::resolve_preferred(app, intent);
         if !matches!(intent, crate::preferred_control::ModeSwitchIntent::Harbor) {
             let label = match intent {
                 crate::preferred_control::ModeSwitchIntent::Desktop => {
                     "デスクトップ操作に切り替えました"
                 }
                 crate::preferred_control::ModeSwitchIntent::Normal => "通常入力モードに戻りました",
-                crate::preferred_control::ModeSwitchIntent::Harbor => unreachable!(),
+                crate::preferred_control::ModeSwitchIntent::Harbor
+                | crate::preferred_control::ModeSwitchIntent::Preferred => unreachable!(),
             };
             let note = {
                 let state = app.state::<HarborControlState>();

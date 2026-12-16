@@ -538,7 +538,8 @@
         "connected": "Connected",
         "disconnected": "Not connected",
         "noDevices": "No devices found",
-        "selectDevice": "Select device..."
+        "selectDevice": "Select device...",
+        "keyboardHint": "While a BLE device is connected, keyboard shortcuts don't start recording (use the device button). When it's not connected, they record from this Mac's microphone."
       }
     },
     "advanced": {

@@ -3,7 +3,7 @@
 //! This module contains the common logic for handling shortcut events,
 //! used by both the Tauri and handy-keys implementations.
 
-use log::warn;
+use log::{debug, warn};
 use std::sync::Arc;
 use tauri::{AppHandle, Manager};
 
@@ -36,6 +36,13 @@ pub fn handle_shortcut_event(
 
     // Transcribe bindings are handled by the coordinator.
     if is_transcribe_binding(binding_id) {
+        if app
+            .try_state::<Arc<AudioRecordingManager>>()
+            .is_some_and(|audio| audio.keyboard_transcribe_suppressed())
+        {
+            debug!("Ignoring '{binding_id}' shortcut: a connected BLE device is the audio source");
+            return;
+        }
         if let Some(coordinator) = app.try_state::<TranscriptionCoordinator>() {
             coordinator.send_input(
                 binding_id,

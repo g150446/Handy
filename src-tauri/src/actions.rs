@@ -1074,6 +1074,23 @@ impl ShortcutAction for TranscribeAction {
                                 return;
                             }
 
+                            // A spoken "switch to control mode" command is not pasted.
+                            if let Some(intent) =
+                                crate::preferred_control::match_mode_switch_command(
+                                    &processed.final_text,
+                                )
+                            {
+                                info!("Voice command enters control mode: {:?}", intent);
+                                if let Err(err) =
+                                    crate::preferred_control::apply_mode_switch_intent(&ah, intent)
+                                {
+                                    error!("Failed to switch control mode by voice: {}", err);
+                                }
+                                utils::hide_recording_overlay(&ah);
+                                set_tray_state(&ah, TrayIconState::Idle);
+                                return;
+                            }
+
                             // Save to history if WAV was saved
                             if wav_saved {
                                 if let Err(err) = hm.save_entry(

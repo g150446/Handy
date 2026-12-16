@@ -618,6 +618,9 @@ pub struct AudioRecordingManager {
     last_input_silent: Arc<AtomicBool>,
 
     ble_manager: Arc<BleManager>,
+    /// The current session records from the BLE device. Fixed at start so a
+    /// connection change mid-session can't route stop/cancel to the mic.
+    ble_session: Arc<AtomicBool>,
 }
 
 impl AudioRecordingManager {
@@ -663,6 +666,7 @@ impl AudioRecordingManager {
             last_input_silent: Arc::new(AtomicBool::new(false)),
 
             ble_manager,
+            ble_session: Arc::new(AtomicBool::new(false)),
         };
 
         // Always-on?  Open immediately (microphone source only).
@@ -1154,7 +1158,8 @@ impl AudioRecordingManager {
             return Err(anyhow::anyhow!("Already recording"));
         }
 
-        if get_settings(&self.app_handle).audio_source == AudioSource::Ble {
+        if self.ble_active() {
+            self.ble_session.store(true, Ordering::SeqCst);
             // BLE path: fire-and-forget the start command. The device streams
             // its own audio, so readiness is signalled immediately.
             let ble = self.ble_manager.clone();
@@ -1183,6 +1188,9 @@ impl AudioRecordingManager {
                 generation,
             });
         }
+
+        // Without a connected BLE device, fall back to this Mac's microphone.
+        self.ble_session.store(false, Ordering::SeqCst);
 
         // Cancel any pending lazy close (no-op in always-on mode, where
         // closes are never scheduled).
@@ -1388,7 +1396,7 @@ impl AudioRecordingManager {
         binding_id: &str,
         cancel_generation: u64,
     ) -> Option<Vec<f32>> {
-        if get_settings(&self.app_handle).audio_source == AudioSource::Ble {
+        if self.ble_session.load(Ordering::SeqCst) {
             self.stop_ble_recording(binding_id, cancel_generation).await
         } else {
             self.stop_recording(binding_id, cancel_generation)
@@ -1521,6 +1529,19 @@ impl AudioRecordingManager {
             _ => None,
         }
     }
+    /// BLE is the selected source and a device is connected to record from.
+    fn ble_active(&self) -> bool {
+        get_settings(&self.app_handle).audio_source == AudioSource::Ble
+            && self.ble_manager.is_connected()
+    }
+
+    /// Keyboard transcribe shortcuts are ignored while a connected BLE device
+    /// is the source (its button records instead). A mic session the keyboard
+    /// started before the device connected still takes its stop.
+    pub fn keyboard_transcribe_suppressed(&self) -> bool {
+        self.ble_active() && !(self.is_recording() && !self.ble_session.load(Ordering::SeqCst))
+    }
+
     pub fn is_recording(&self) -> bool {
         // Lock-free: mirrors the `state` {Recording, Stopping} membership via
         // an atomic maintained by `set_state()`. Polled from the webview/main
@@ -1541,7 +1562,7 @@ impl AudioRecordingManager {
                 self.set_state(&mut state, RecordingState::Idle);
                 drop(state);
 
-                if get_settings(&self.app_handle).audio_source == AudioSource::Ble {
+                if self.ble_session.load(Ordering::SeqCst) {
                     // Send an immediate abort and invalidate older pending BLE commands.
                     let ble = self.ble_manager.clone();
                     let stream_command_epoch = ble.next_stream_command_epoch();

@@ -272,6 +272,7 @@ async fn submit_prompt(
 
     // Local phrase match (no LLM) for reliable mode switches.
     if let Some(intent) = crate::preferred_control::match_mode_switch_intent(&prompt) {
+        let intent = crate::preferred_control::resolve_preferred(app_handle, intent);
         if !matches!(intent, crate::preferred_control::ModeSwitchIntent::Desktop) {
             crate::preferred_control::apply_mode_switch_intent(app_handle, intent)?;
             return Ok(get_mode_snapshot(app_handle));

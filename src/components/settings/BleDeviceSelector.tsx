@@ -158,6 +158,11 @@ export const BleDeviceSelector: React.FC<BleDeviceSelectorProps> = React.memo(
         {/* BLE Controls (shown only when BLE source selected or connected) */}
         {(audioSource === "ble" || bleStatus.connected) && (
           <div className="space-y-2">
+            {audioSource === "ble" && (
+              <p className="text-xs text-ink-3">
+                {t("settings.sound.ble.keyboardHint")}
+              </p>
+            )}
             {/* Connection status */}
             <div className="flex items-center gap-2">
               <span

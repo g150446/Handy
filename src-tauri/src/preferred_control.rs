@@ -11,6 +11,8 @@ pub enum ModeSwitchIntent {
     Harbor,
     Desktop,
     Normal,
+    /// Whichever surface `preferred_control_mode` names.
+    Preferred,
 }
 
 /// Persist which control surface BLE / preferred shortcut should toggle.
@@ -96,77 +98,108 @@ fn normalize_phrase(text: &str) -> String {
         .collect()
 }
 
+// Longer / more specific phrases first.
+const HARBOR: &[&str] = &[
+    "terminalharbor",
+    "terminalharborcontrol",
+    "harborcontrol",
+    "harbormode",
+    "switchtoharbor",
+    "gotoharbor",
+    "openharbor",
+    "ターミナルハーバー",
+    "ハーバーコントロール",
+    "ハーバーモード",
+    "ハーバーに切替",
+    "ハーバーに切り替え",
+    "ハーバーへ",
+    "ハーバー",
+    "harbor",
+];
+const DESKTOP: &[&str] = &[
+    "desktopcontrol",
+    "desktopmode",
+    "desktopcontrolmode",
+    "switchtodesktop",
+    "gotodesktop",
+    "agentcontrol",
+    "agentmode",
+    "デスクトップ操作モード",
+    "デスクトップコントロール",
+    "デスクトップ操作",
+    "デスクトップモード",
+    "デスクトップに切替",
+    "デスクトップに切り替え",
+    "デスクトップへ",
+    "デスクトップ",
+    "desktop",
+];
+const NORMAL: &[&str] = &[
+    "normalinput",
+    "normalmode",
+    "exitcontrol",
+    "exitmode",
+    "通常入力モード",
+    "通常入力",
+    "通常モード",
+    "モード終了",
+    "コントロール終了",
+    "終了",
+    "normal",
+];
+/// The user's preferred control surface (Harbor or Desktop).
+const PREFERRED: &[&str] = &["コントロールモード", "controlmode"];
+/// Bare words that name the preferred surface only as a whole utterance.
+const PREFERRED_STRICT_ONLY: &[&str] = &["コントロール", "control"];
+
+/// Trailing "switch to it" wording accepted by [`match_mode_switch_command`].
+/// Longer variants first; at most one is stripped.
+const SWITCH_SUFFIXES: &[&str] = &[
+    "に切り替えてください",
+    "に切り替えて",
+    "に切り替える",
+    "に切り替え",
+    "に切りかえて",
+    "に切りかえ",
+    "へ切り替えて",
+    "へ切り替え",
+    "に切替",
+    "にしてください",
+    "にして",
+    "にする",
+    "に変更",
+    "に移行",
+    "を開始",
+    "開始",
+    "をオン",
+    "オン",
+    "please",
+    "on",
+];
+const SWITCH_PREFIXES: &[&str] = &["switchto", "goto", "enter", "start"];
+
 /// Detect local mode-switch voice intents (no LLM).
+///
+/// Loose matching for use inside a control mode, where the utterance is a
+/// command anyway. Normal dictation uses [`match_mode_switch_command`].
 pub fn match_mode_switch_intent(text: &str) -> Option<ModeSwitchIntent> {
     let n = normalize_phrase(text);
     if n.is_empty() {
         return None;
     }
 
-    // Longer / more specific phrases first.
-    const HARBOR: &[&str] = &[
-        "terminalharbor",
-        "terminalharborcontrol",
-        "harborcontrol",
-        "harbormode",
-        "switchtoharbor",
-        "gotoharbor",
-        "openharbor",
-        "ターミナルハーバー",
-        "ハーバーコントロール",
-        "ハーバーモード",
-        "ハーバーに切替",
-        "ハーバーに切り替え",
-        "ハーバーへ",
-        "ハーバー",
-        "harbor",
-    ];
-    const DESKTOP: &[&str] = &[
-        "desktopcontrol",
-        "desktopmode",
-        "desktopcontrolmode",
-        "switchtodesktop",
-        "gotodesktop",
-        "agentcontrol",
-        "agentmode",
-        "controlmode",
-        "デスクトップ操作モード",
-        "デスクトップコントロール",
-        "デスクトップ操作",
-        "デスクトップモード",
-        "デスクトップに切替",
-        "デスクトップに切り替え",
-        "デスクトップへ",
-        "デスクトップ",
-        "desktop",
-    ];
-    const NORMAL: &[&str] = &[
-        "normalinput",
-        "normalmode",
-        "exitcontrol",
-        "exitmode",
-        "通常入力モード",
-        "通常入力",
-        "通常モード",
-        "モード終了",
-        "コントロール終了",
-        "終了",
-        "normal",
-    ];
-
     for p in HARBOR {
-        if n.contains(p) || n == *p {
-            // Avoid matching bare "終了" style collisions; harbor phrases are distinct.
+        if n.contains(p) {
             return Some(ModeSwitchIntent::Harbor);
         }
     }
     for p in DESKTOP {
-        if n.contains(p) || n == *p {
+        if n.contains(p) {
             return Some(ModeSwitchIntent::Desktop);
         }
     }
     for p in NORMAL {
-        if n == *p || n.contains(p) {
+        if n.contains(p) {
             // Require short utterances for vague words like 終了 / normal
             if *p == "終了" || *p == "normal" {
                 if n == *p || n.ends_with(p) && n.chars().count() <= p.chars().count() + 4 {
@@ -177,7 +210,43 @@ pub fn match_mode_switch_intent(text: &str) -> Option<ModeSwitchIntent> {
             return Some(ModeSwitchIntent::Normal);
         }
     }
+    for p in PREFERRED {
+        if n.contains(p) {
+            return Some(ModeSwitchIntent::Preferred);
+        }
+    }
     None
+}
+
+/// Detect a spoken command to enter a control mode during normal dictation,
+/// such as 「コントロールモードに切り替え」.
+///
+/// Strict: after dropping one "switch to" prefix/suffix the whole utterance
+/// must be a mode name, so ordinary sentences that merely mention
+/// 「デスクトップ」 are still pasted. Never returns `Normal`.
+pub fn match_mode_switch_command(text: &str) -> Option<ModeSwitchIntent> {
+    let n = normalize_phrase(text);
+    let n = SWITCH_PREFIXES
+        .iter()
+        .find_map(|p| n.strip_prefix(p).filter(|rest| !rest.is_empty()))
+        .unwrap_or(&n);
+    let n = SWITCH_SUFFIXES
+        .iter()
+        .find_map(|s| n.strip_suffix(s).filter(|rest| !rest.is_empty()))
+        .unwrap_or(n);
+    if n.is_empty() {
+        return None;
+    }
+
+    if HARBOR.contains(&n) {
+        Some(ModeSwitchIntent::Harbor)
+    } else if DESKTOP.contains(&n) {
+        Some(ModeSwitchIntent::Desktop)
+    } else if PREFERRED.contains(&n) || PREFERRED_STRICT_ONLY.contains(&n) {
+        Some(ModeSwitchIntent::Preferred)
+    } else {
+        None
+    }
 }
 
 /// Apply a detected mode-switch intent. Returns true if handled.
@@ -198,6 +267,18 @@ pub fn apply_mode_switch_intent(app: &AppHandle, intent: ModeSwitchIntent) -> Re
             activate_normal(app)?;
             Ok(true)
         }
+        ModeSwitchIntent::Preferred => {
+            apply_mode_switch_intent(app, resolve_preferred(app, ModeSwitchIntent::Preferred))
+        }
+    }
+}
+
+/// Map `Preferred` to the concrete Harbor / Desktop intent; other intents pass through.
+pub fn resolve_preferred(app: &AppHandle, intent: ModeSwitchIntent) -> ModeSwitchIntent {
+    match (intent, get_preferred(app)) {
+        (ModeSwitchIntent::Preferred, PreferredControlMode::Harbor) => ModeSwitchIntent::Harbor,
+        (ModeSwitchIntent::Preferred, PreferredControlMode::Desktop) => ModeSwitchIntent::Desktop,
+        (other, _) => other,
     }
 }
 
@@ -230,6 +311,49 @@ mod tests {
         assert_eq!(
             match_mode_switch_intent("desktop control"),
             Some(ModeSwitchIntent::Desktop)
+        );
+    }
+
+    #[test]
+    fn matches_switch_commands_strictly() {
+        assert_eq!(
+            match_mode_switch_command("コントロールモードに切り替え"),
+            Some(ModeSwitchIntent::Preferred)
+        );
+        assert_eq!(
+            match_mode_switch_command("コントロールモードに切り替えて。"),
+            Some(ModeSwitchIntent::Preferred)
+        );
+        assert_eq!(
+            match_mode_switch_command("ハーバーモードに切り替えて"),
+            Some(ModeSwitchIntent::Harbor)
+        );
+        assert_eq!(
+            match_mode_switch_command("デスクトップ操作"),
+            Some(ModeSwitchIntent::Desktop)
+        );
+        assert_eq!(
+            match_mode_switch_command("Switch to control mode."),
+            Some(ModeSwitchIntent::Preferred)
+        );
+        assert_eq!(
+            match_mode_switch_command("デスクトップにファイルを保存して"),
+            None
+        );
+        assert_eq!(match_mode_switch_command("コントロールキーを押して"), None);
+        assert_eq!(match_mode_switch_command("通常モード"), None);
+        assert_eq!(match_mode_switch_command("オン"), None);
+    }
+
+    #[test]
+    fn loose_match_keeps_exit_over_preferred() {
+        assert_eq!(
+            match_mode_switch_intent("コントロールモード終了"),
+            Some(ModeSwitchIntent::Normal)
+        );
+        assert_eq!(
+            match_mode_switch_intent("コントロールモードに切り替え"),
+            Some(ModeSwitchIntent::Preferred)
         );
     }
 

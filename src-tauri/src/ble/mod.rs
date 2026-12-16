@@ -11,11 +11,12 @@
 //!   Byte 0   : 0x00  (reserved)
 //!   Byte 1   : 0x55  (event sync byte)
 //!   Byte 2   : event code
-//!              0x01 = recording started (FW-owned: single tap/click or gesture)
-//!              0x02 = recording stopped
-//!              0x03 = legacy double tap/click (preferred control mode toggle)
-//!              0x12 = double tap/click (preferred control mode; no recording toggle)
-//!              0x14 = single tap/click notify (FW already toggled recording)
+//!              0x01 = recording started (device session, or ACK of RX 0x01)
+//!              0x02 = recording stopped (device session end, or ACK of RX 0x00)
+//!              0x03 = legacy double tap/click (recording toggle)
+//!              0x12 = double tap/click (recording toggle)
+//!              0x14 = single tap/click (ignored)
+//!              0x20 = light sleep enter, 0x21 = light sleep wake
 //!              0x40 = operation mode status
 //!
 //! Characteristic UUIDs
@@ -29,11 +30,14 @@
 //!   Start : 0x01
 //!   Stop  : 0x00
 //!
-//! Device-initiated recording (single tap / single click / gesture)
-//! ────────────────────────────────────────────────────────────────
-//!   FW toggles mic and notifies 0x14 (tap) then 0x01 (start) or 0x02 (stop).
-//!   Handy follows 0x01/0x02 as session start/stop. Do not RX-toggle on 0x14
-//!   (avoids dual-conn races with Android).
+//! Double tap / double click
+//! ──────────────────────────
+//!   Handy owns the recording toggle: a double tap starts recording (RX 0x01)
+//!   or stops and transcribes it (RX 0x00). The FW ACKs with 0x01 / 0x02.
+//!   Single taps are ignored. Control modes are entered by voice
+//!   (see `preferred_control::match_mode_switch_command`).
+//!   A bare 0x01 not preceded by a host start is a FW-owned session (gesture
+//!   start or local-toggle firmware) and Handy follows it until 0x02.
 
 use anyhow::Result;
 use btleplug::api::{Central, CharPropFlags, Manager as _, Peripheral as _, ScanFilter, WriteType};
@@ -53,28 +57,10 @@ use uuid::{uuid, Uuid};
 pub const BLE_DEVICE_NAME: &str = "HarnessNode";
 
 fn is_known_ble_device(name: &str) -> bool {
-    name.contains("AtomEchoS3R") || name.contains("HarnessNode") || name.contains("XIAOVoice")
-}
-
-fn toggle_preferred_control_from_ble(
-    app_handle: &tauri::AppHandle,
-    is_recording: &Arc<Mutex<bool>>,
-    device_button_active: &Arc<Mutex<bool>>,
-    discard_next_stop_event: &Arc<Mutex<bool>>,
-) {
-    let recording_was_active =
-        *is_recording.lock().unwrap() || *device_button_active.lock().unwrap();
-
-    if recording_was_active {
-        info!("BLE event: cancel recording and toggle preferred control mode");
-        *discard_next_stop_event.lock().unwrap() = true;
-        cancel_ble_recording(app_handle);
-    } else {
-        info!("BLE event: toggle preferred control mode");
-    }
-    if let Err(err) = crate::preferred_control::toggle_preferred(app_handle) {
-        error!("Failed to toggle preferred control mode from BLE: {err}");
-    }
+    name.contains("AtomEchoS3R")
+        || name.contains("HarnessNode")
+        || name.contains("ClaspNode")
+        || name.contains("XIAOVoice")
 }
 
 pub const SERVICE_UUID: Uuid = uuid!("00000001-0000-1000-8000-00805f9b34fb");
@@ -143,6 +129,9 @@ pub struct BleManager {
     /// auto-starts recording, ignore that first ACK so we keep waiting for the
     /// user's actual next single-click.
     ignore_next_control_mode_start_ack: Arc<Mutex<bool>>,
+    /// Set when a double tap made Handy start recording, so the FW's 0x01 ACK
+    /// is not mistaken for a new device-initiated session.
+    awaiting_host_start_ack: Arc<Mutex<bool>>,
     /// Disabled by explicit user disconnect so we do not immediately reconnect
     /// against the user's intent.
     allow_auto_reconnect: Arc<Mutex<bool>>,
@@ -163,6 +152,7 @@ impl BleManager {
             discard_next_stop_event: Arc::new(Mutex::new(false)),
             control_mode_capturing: Arc::new(Mutex::new(false)),
             ignore_next_control_mode_start_ack: Arc::new(Mutex::new(false)),
+            awaiting_host_start_ack: Arc::new(Mutex::new(false)),
             allow_auto_reconnect: Arc::new(Mutex::new(false)),
             reconnect_task_started_at: Arc::new(Mutex::new(None)),
             stream_command_epoch: Arc::new(AtomicU64::new(0)),
@@ -539,6 +529,18 @@ impl BleManager {
                         }
                         match data[2] {
                             0x01 => {
+                                let awaiting_ack = std::mem::take(
+                                    &mut *ble.awaiting_host_start_ack.lock().unwrap(),
+                                );
+                                if awaiting_ack
+                                    && *is_recording.lock().unwrap()
+                                    && !*device_button_active.lock().unwrap()
+                                {
+                                    debug!(
+                                        "BLE event: recording started (0x01) – ACK of host start"
+                                    );
+                                    continue;
+                                }
                                 if *is_recording.lock().unwrap()
                                     && crate::control::get_mode_snapshot(&app_handle).active
                                 {
@@ -688,30 +690,15 @@ impl BleManager {
                                     debug!("BLE event: 0x02 ignored (no active device session)");
                                 }
                             }
-                            0x03 => {
-                                // Legacy double tap/click: preferred control mode toggle.
-                                toggle_preferred_control_from_ble(
-                                    &app_handle,
-                                    &is_recording,
-                                    &device_button_active,
-                                    &discard_next_stop_event,
-                                );
-                            }
-                            0x12 => {
-                                // Double tap/click: preferred control mode (no recording toggle).
-                                info!("BLE event: double_tap (0x12)");
-                                toggle_preferred_control_from_ble(
-                                    &app_handle,
-                                    &is_recording,
-                                    &device_button_active,
-                                    &discard_next_stop_event,
-                                );
+                            0x03 | 0x12 => {
+                                info!("BLE event: double_tap ({:#04x})", data[2]);
+                                ble.toggle_recording_from_tap();
                             }
                             0x14 => {
-                                // Single tap/click notify. FW already toggled recording;
-                                // session start/stop follows via 0x01/0x02. Do not RX-toggle.
-                                info!("BLE event: single_tap (0x14) – awaiting 0x01/0x02 from firmware");
+                                info!("BLE event: single_tap (0x14) – ignored");
                             }
+                            0x20 => debug!("BLE event: light sleep enter (0x20)"),
+                            0x21 => debug!("BLE event: light sleep wake (0x21)"),
                             0x40 => {
                                 if data.len() >= 5 {
                                     info!(
@@ -789,7 +776,24 @@ impl BleManager {
         *self.control_mode_capturing.lock().unwrap() = false;
         *self.discard_next_stop_event.lock().unwrap() = false;
         *self.ignore_next_control_mode_start_ack.lock().unwrap() = false;
+        *self.awaiting_host_start_ack.lock().unwrap() = false;
         *self.recording_samples.lock().unwrap() = Vec::new();
+    }
+
+    /// Double tap: stop and transcribe an active session, or start a new one.
+    /// Starting goes through the BLE recording path, which sends RX 0x01.
+    fn toggle_recording_from_tap(&self) {
+        let recording = *self.is_recording.lock().unwrap();
+        let device_session = *self.device_button_active.lock().unwrap();
+        if recording || device_session {
+            info!("BLE double tap: stopping recording");
+            *self.control_mode_capturing.lock().unwrap() = false;
+            send_ble_button_event(&self.app_handle, false);
+        } else {
+            info!("BLE double tap: starting recording");
+            *self.awaiting_host_start_ack.lock().unwrap() = true;
+            send_ble_button_event(&self.app_handle, true);
+        }
     }
 
     /// Reset all control-mode-related flags to their initial state.

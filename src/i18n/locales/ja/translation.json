@@ -535,7 +535,8 @@
         "connected": "接続済み",
         "disconnected": "未接続",
         "noDevices": "デバイスが見つかりません",
-        "selectDevice": "デバイスを選択..."
+        "selectDevice": "デバイスを選択...",
+        "keyboardHint": "BLEデバイスの接続中はキーボードショートカットで録音は始まりません(デバイスのボタンを使います)。未接続のときはこのMacのマイクで録音します。"
       }
     },
     "advanced": {
