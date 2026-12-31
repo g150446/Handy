@@ -146,13 +146,27 @@ mod macos {
     }
 }
 
+/// Custom macOS `kCGEventSourceUserData` marker for Handy's simulated input ("HNDY").
+///
+/// `enigo`'s default (`EVENT_MARKER = 100`) collides with other apps that also
+/// embed `enigo` and filter out their own synthetic events by checking for
+/// `kCGEventSourceUserData == 100` (e.g., Claude Duet's `AgentEventShield`).
+const HANDY_EVENT_SOURCE_USER_DATA: i64 = 0x484E_4459;
+
+fn enigo_settings() -> Settings {
+    Settings {
+        event_source_user_data: Some(HANDY_EVENT_SOURCE_USER_DATA),
+        ..Settings::default()
+    }
+}
+
 /// Wrapper for Enigo to store in Tauri's managed state.
 /// Enigo is wrapped in a Mutex since it requires mutable access.
 pub struct EnigoState(pub Mutex<Enigo>);
 
 impl EnigoState {
     pub fn new() -> Result<Self, String> {
-        let enigo = Enigo::new(&Settings::default())
+        let enigo = Enigo::new(&enigo_settings())
             .map_err(|e| format!("Failed to initialize Enigo: {}", e))?;
         Ok(Self(Mutex::new(enigo)))
     }
@@ -275,4 +289,22 @@ pub fn paste_text_direct(enigo: &mut Enigo, text: &str) -> Result<(), String> {
         .map_err(|e| format!("Failed to send text directly: {}", e))?;
 
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn enigo_uses_custom_event_source_user_data() {
+        let settings = enigo_settings();
+        assert_eq!(
+            settings.event_source_user_data,
+            Some(HANDY_EVENT_SOURCE_USER_DATA)
+        );
+        assert_ne!(
+            settings.event_source_user_data,
+            Some(i64::from(enigo::EVENT_MARKER))
+        );
+    }
 }
